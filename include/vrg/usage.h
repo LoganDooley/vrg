@@ -58,7 +58,7 @@ namespace vrg {
     };
 
     // Fixed function accesses leave stages as None, since access implies the stage
-    // Other accesses must specify shader stage they are used in
+    // Other accesses must specify shader stage they are used in, even for compute passes
     struct Usage {
         constexpr explicit Usage(Access a, ShaderStage s = ShaderStage::None) :
             access(a), stages(s) {}

@@ -51,7 +51,16 @@ void ToStringTests() {
     assert(ToString(ShaderStage::None) == "None");
     assert(ToString(ShaderStage::Vertex) == "Vertex");
     assert(ToString(ShaderStage::Vertex | ShaderStage::Fragment) == "Vertex | Fragment");
+    assert(ToString(ShaderStage::Fragment | ShaderStage::Vertex) == "Vertex | Fragment");
     assert(ToString(ShaderStage::All) == "Vertex | Fragment | Compute | Task | Mesh | RayTracing");
+
+    assert(ToString(Access::ShaderSampledRead) == "ShaderSampledRead");
+    assert(ToString(Access::Present) == "Present");
+    assert(ToString(Access::Count) == "Unknown");
+
+    assert(ToString(PassType::Compute) == "Compute");
+    assert(ToString(PassType::Graphics) == "Graphics");
+    assert(ToString(PassType::Count) == "Unknown");
 }
 
 int main() {
