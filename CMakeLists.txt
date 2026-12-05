@@ -3,13 +3,17 @@ project(vrg VERSION 0.2.0 LANGUAGES CXX)
 
 find_package(Vulkan REQUIRED)
 
+add_library(vrg STATIC src/usage.cpp)
+
 add_library(vrg::vrg ALIAS vrg)
 
 target_compile_features(vrg PUBLIC cxx_std_20)
 
 target_compile_definitions(vrg PRIVATE VK_NO_PROTOTYPES)
 
-target_include_directories(vrg PUBLIC include)
+target_include_directories(vrg PUBLIC 
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
 
 target_link_libraries(vrg PUBLIC Vulkan::Headers)
 
