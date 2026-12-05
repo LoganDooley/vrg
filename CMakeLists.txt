@@ -3,7 +3,10 @@ project(vrg VERSION 0.2.0 LANGUAGES CXX)
 
 find_package(Vulkan REQUIRED)
 
-add_library(vrg STATIC src/usage.cpp)
+add_library(vrg STATIC 
+    src/usage.cpp
+    src/error.cpp
+    src/graph.cpp)
 
 add_library(vrg::vrg ALIAS vrg)
 
