@@ -7,8 +7,20 @@
 #include <utility>
 
 namespace vrg {
+    PassBuilder &PassBuilder::UseImage(ImageHandle image, Usage usage)
+    {
+        m_graph->AddImageUse(m_pass, image, usage);
+        return *this;
+    }
+
+    PassBuilder &PassBuilder::UseBuffer(BufferHandle buffer, Usage usage)
+    {
+        m_graph->AddBufferUse(m_pass, buffer, usage);
+        return *this;
+    }
+
     ImageHandle Graph::ImportImage(ImportedImage image) {
-        detail::Check(image.image != VK_NULL_HANDLE, "ImportImage: VkImage is null");
+         detail::Check(image.image != VK_NULL_HANDLE, "ImportImage: VkImage is null");
 
         detail::Check(image.range.aspectMask != 0, "ImportImage: aspectMask is 0");
 
@@ -53,5 +65,65 @@ namespace vrg {
     const ImportedBuffer& Graph::GetBuffer(BufferHandle handle) const {
         detail::Check(handle.m_index < m_buffers.size(), "GetBuffer: invalid handle");
         return m_buffers[handle.m_index];
+    }
+
+    PassBuilder Graph::AddPass(std::string name, PassType type)
+    {
+        detail::Check(!name.empty(), "AddPass: pass name is empty");
+
+        const bool nameTaken = std::ranges::any_of(m_passes, [&](const Pass& existing) {
+            return existing.name == name;
+        });
+
+        detail::Check(!nameTaken, "AddPass: a pass with this name already exists");
+
+        detail::Check(m_passes.size() < PassHandle::kInvalidIndex, "AddPass: too many passes");
+        
+        const auto index = static_cast<std::uint32_t>(m_passes.size());
+        m_passes.push_back(Pass{
+            .name = std::move(name),
+            .type = type,
+            .images = {},
+            .buffers = {},
+        });
+        return PassBuilder(*this, PassHandle(index));
+    }
+    
+    const Pass &Graph::GetPass(PassHandle handle) const
+    {
+        detail::Check(handle.m_index < m_passes.size(), "GetPass: invalid handle");
+        return m_passes[handle.m_index];
+    }
+
+    void Graph::AddImageUse(PassHandle pass, ImageHandle image, Usage usage)
+    {
+        detail::Check(image.m_index < m_images.size(), "UseImage: invalid image handle");
+
+        std::vector<ImageUse>& uses = m_passes[pass.m_index].images;
+        const bool alreadyUsed = std::ranges::any_of(uses, [&](const ImageUse& existing) {
+            return existing.image == image;
+        });
+        detail::Check(!alreadyUsed, "UseImage: image is already used by this pass");
+
+        uses.push_back(ImageUse {
+            .image = image,
+            .usage = usage,
+        });
+    }
+
+    void Graph::AddBufferUse(PassHandle pass, BufferHandle buffer, Usage usage)
+    {
+        detail::Check(buffer.m_index < m_buffers.size(), "UseBuffer: invalid buffer handle");
+
+        std::vector<BufferUse>& uses = m_passes[pass.m_index].buffers;
+        const bool alreadyUsed = std::ranges::any_of(uses, [&](const BufferUse& existing) {
+            return existing.buffer == buffer;
+        });
+        detail::Check(!alreadyUsed, "UseBuffer: buffer is already used by this pass");
+
+        uses.push_back(BufferUse {
+            .buffer = buffer,
+            .usage = usage,
+        });
     }
 }

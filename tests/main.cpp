@@ -39,7 +39,7 @@ namespace {
         {
             f();
         }
-        catch(const std::runtime_error& e)
+        catch(const std::runtime_error&)
         {
             return true;
         }
@@ -156,6 +156,66 @@ void GraphTests() {
     }));
     assert(Fails([&] { 
         graph.ImportBuffer(ImportedBuffer{.name = "Null"}); 
+    }));
+
+    SetErrorHandler(nullptr);
+}
+
+void PassTests() {
+    SetErrorHandler(Throw);
+
+    Graph graph;
+    const ImageHandle a = graph.ImportImage(MakeImage("A", 1));
+    const ImageHandle swapchain = graph.ImportImage(MakeImage("Swapchain", 2));
+
+    // Test frame: Render into A, Post-process A into swapchain, then present
+    const PassHandle render = graph.AddPass("Render", PassType::Graphics)
+        .UseImage(a, Usage{Access::ColorAttachment})
+        .GetHandle();
+
+    const PassHandle post = graph.AddPass("Post", PassType::Compute)
+        .UseImage(a, Usage{Access::ShaderSampledRead, ShaderStage::Compute})
+        .UseImage(swapchain, Usage{Access::ShaderStorageWrite, ShaderStage::Compute})
+        .GetHandle();
+
+    const PassHandle present = graph.AddPass("Present", PassType::Graphics)
+        .UseImage(swapchain, Usage{Access::Present})
+        .GetHandle();
+
+    assert(graph.PassCount() == 3);
+    assert(render != post && post != present && render != present);
+
+    const Pass& postPass = graph.GetPass(post);
+    assert(postPass.name == "Post");
+    assert(postPass.type == PassType::Compute);
+    assert(postPass.images.size() == 2);
+    assert(postPass.images[0].image == a);
+    assert(postPass.images[0].usage.access == Access::ShaderSampledRead);
+    assert(postPass.images[0].usage.stages == ShaderStage::Compute);
+    assert(postPass.images[1].image == swapchain);
+    assert(postPass.images[1].usage.access == Access::ShaderStorageWrite);
+    assert(postPass.buffers.empty());
+
+    assert(graph.GetPass(render).images[0].usage.access == Access::ColorAttachment);
+    assert(graph.GetPass(present).images[0].usage.access == Access::Present);
+
+    assert(Fails([&] { 
+        graph.AddPass("", PassType::Compute); 
+    }));
+    assert(Fails([&] { 
+        graph.AddPass("Render", PassType::Compute);
+    }));
+    assert(Fails([&] { 
+        graph.GetPass(PassHandle{}); 
+    }));
+    assert(Fails([&] {
+        graph.AddPass("UsesATwice", PassType::Compute)
+            .UseImage(a, Usage{Access::ShaderStorageRead, ShaderStage::Compute})
+            .UseImage(a, Usage{Access::ShaderStorageWrite, ShaderStage::Compute});
+    }));
+    assert(Fails([&] {
+        graph.AddPass("NullImage", PassType::Compute)
+            .UseImage(ImageHandle{}, Usage{Access::ShaderStorageRead, ShaderStage::Compute});
     }));
 
     SetErrorHandler(nullptr);

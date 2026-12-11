@@ -2,10 +2,56 @@
 
 #include <vrg/handle.h>
 #include <vrg/resource.h>
+#include <vrg/usage.h>
 
+// STD Includes
+#include <cstddef>
+#include <string>
 #include <vector>
 
 namespace vrg {
+    struct PassTag;
+    using PassHandle = Handle<PassTag>;
+
+    struct ImageUse {
+        ImageHandle image;
+        Usage usage;
+    };
+
+    struct BufferUse {
+        BufferHandle buffer;
+        Usage usage;
+    };
+
+    struct Pass {
+        std::string name;
+        PassType type;
+        std::vector<ImageUse> images;
+        std::vector<BufferUse> buffers;
+    };
+
+    class Graph;
+
+    // Must outlive the graph
+    class PassBuilder {
+    public:
+        PassBuilder& UseImage(ImageHandle image, Usage usage);
+        PassBuilder& UseBuffer(BufferHandle buffer, Usage usage);
+
+        PassHandle GetHandle() const noexcept {
+            return m_pass;
+        }
+
+    private:
+        friend class Graph;
+
+        PassBuilder(Graph& graph, PassHandle pass) noexcept :
+            m_graph(&graph), m_pass(pass) {}
+
+        Graph* m_graph;
+        PassHandle m_pass;
+    };
+
     class Graph {
     public:
         ImageHandle ImportImage(ImportedImage image);
@@ -14,7 +60,19 @@ namespace vrg {
         const ImportedImage& GetImage(ImageHandle handle) const;
         const ImportedBuffer& GetBuffer(BufferHandle handle) const;
 
+        PassBuilder AddPass(std::string name, PassType type);
+        const Pass& GetPass(PassHandle handle) const;
+        std::size_t PassCount() const noexcept {
+            return m_passes.size();
+        }
+
     private:
+        friend class PassBuilder;
+
+        void AddImageUse(PassHandle pass, ImageHandle image, Usage usage);
+        void AddBufferUse(PassHandle pass, BufferHandle buffer, Usage usage);
+
+        std::vector<Pass> m_passes;
         std::vector<ImportedImage> m_images;
         std::vector<ImportedBuffer> m_buffers;
     };
