@@ -4,6 +4,7 @@
 #include <vrg/graph.h>
 #include <vrg/error.h>
 #include <vrg/compiler.h>
+#include <vrg/executor.h>
 #include "access_traits.h"
 
 // STD Includes
@@ -13,6 +14,8 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <format>
+#include <vector>
 
 using namespace vrg;
 
@@ -85,6 +88,16 @@ namespace {
             .name = std::move(name),
             .buffer = FakeBuffer(value),
         };
+    }
+
+    std::vector<std::string> g_events;
+    std::vector<VkImageMemoryBarrier2> g_imageBarriers;
+    std::vector<VkBufferMemoryBarrier2> g_bufferBarriers;
+
+    VKAPI_ATTR void VKAPI_CALL FakePipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* info) {
+        g_events.push_back(std::format("barriers: {} image, {} buffer", info->imageMemoryBarrierCount, info->bufferMemoryBarrierCount));
+        g_imageBarriers.insert(g_imageBarriers.end(), info->pImageMemoryBarriers, info->pImageMemoryBarriers + info->imageMemoryBarrierCount);
+        g_bufferBarriers.insert(g_bufferBarriers.end(), info->pBufferMemoryBarriers, info->pBufferMemoryBarriers + info->bufferMemoryBarrierCount);
     }
 }
 
@@ -471,6 +484,91 @@ void CompilerBufferTests() {
     }
 }
 
+void ExecutorTests() {
+    const VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(std::uintptr_t{1});
+
+    Graph graph;
+    const ImageHandle image = graph.ImportImage(MakeImage("Image", 1));
+    ImportedBuffer bufferImport = MakeBuffer("Buffer", 2);
+    bufferImport.offset = 64;
+    bufferImport.size = 256;
+    const BufferHandle buffer = graph.ImportBuffer(bufferImport);
+
+    graph.AddPass("Write", PassType::Compute)
+        .UseImage(image, Usage{Access::ShaderStorageWrite, ShaderStage::Compute})
+        .UseBuffer(buffer, Usage{Access::ShaderStorageWrite, ShaderStage::Compute})
+        .Record([&](VkCommandBuffer passCmd) {
+            assert(passCmd == cmd);
+            g_events.push_back("Write");
+        });
+    graph.AddPass("Unrelated", PassType::Compute)
+        .Record([](VkCommandBuffer) { g_events.push_back("Unrelated"); });
+    graph.AddPass("Read", PassType::Compute)
+        .UseImage(image, Usage{Access::ShaderSampledRead, ShaderStage::Compute})
+        .UseBuffer(buffer, Usage{Access::UniformRead, ShaderStage::Compute})
+        .Record([](VkCommandBuffer) { 
+            g_events.push_back("Read"); 
+        });
+    graph.AddPass("Present", PassType::Graphics)
+        .UseImage(image, Usage{Access::Present});
+
+    const Plan plan = Compile(graph);
+    g_events.clear();
+    g_imageBarriers.clear();
+    g_bufferBarriers.clear();
+    Execute(graph, plan, cmd, FakePipelineBarrier2);
+
+    const std::vector<std::string> expected = {
+        "barriers: 1 image, 0 buffer", "Write",
+        "Unrelated",
+        "barriers: 1 image, 1 buffer", "Read",
+        "barriers: 1 image, 0 buffer",
+    };
+    assert(g_events == expected);
+
+    // Check image barrier setting
+    const VkImageMemoryBarrier2& imageBarrier = g_imageBarriers[1];
+    assert(imageBarrier.sType == VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2);
+    assert(imageBarrier.srcStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(imageBarrier.srcAccessMask == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    assert(imageBarrier.dstStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(imageBarrier.dstAccessMask == VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    assert(imageBarrier.oldLayout == VK_IMAGE_LAYOUT_GENERAL);
+    assert(imageBarrier.newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    assert(imageBarrier.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    assert(imageBarrier.dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    assert(imageBarrier.image == FakeImage(1));
+    assert(imageBarrier.subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT);
+
+    // Check buffer barrier setting
+    const VkBufferMemoryBarrier2& bufferBarrier = g_bufferBarriers[0];
+    assert(bufferBarrier.sType == VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2);
+    assert(bufferBarrier.srcAccessMask == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    assert(bufferBarrier.dstAccessMask == VK_ACCESS_2_UNIFORM_READ_BIT);
+    assert(bufferBarrier.srcQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    assert(bufferBarrier.dstQueueFamilyIndex == VK_QUEUE_FAMILY_IGNORED);
+    assert(bufferBarrier.buffer == FakeBuffer(2));
+    assert(bufferBarrier.offset == 64 && bufferBarrier.size == 256);
+
+    SetErrorHandler(Throw);
+    assert(Fails([&] {
+        Execute(graph, plan, VK_NULL_HANDLE, FakePipelineBarrier2);
+    }));
+    assert(Fails([&] {
+        Execute(graph, plan, cmd, nullptr);
+    }));
+    assert(Fails([&] {
+        graph.AddPass("Empty", PassType::Compute).Record({});
+    }));
+    assert(Fails([&] {
+        Execute(graph, plan, cmd, FakePipelineBarrier2);
+    }));
+    assert(Fails([&] {
+        graph.AddPass("Dupe", PassType::Compute).Record([](VkCommandBuffer){}).Record([](VkCommandBuffer){});
+    }));
+    SetErrorHandler(nullptr);
+}
+
 int main() {
     ShaderStageTests();
     UsageTests();
@@ -483,4 +581,5 @@ int main() {
     CompilerFrameTests();
     CompilerMergeTests();
     CompilerBufferTests();
+    ExecutorTests();
 }

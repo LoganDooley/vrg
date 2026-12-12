@@ -8,7 +8,8 @@ add_library(vrg STATIC
     src/error.cpp
     src/graph.cpp
     src/access_traits.cpp
-    src/compiler.cpp)
+    src/compiler.cpp
+    src/executor.cpp)
 
 add_library(vrg::vrg ALIAS vrg)
 
