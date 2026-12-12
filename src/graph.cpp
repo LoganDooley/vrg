@@ -147,6 +147,12 @@ namespace vrg {
         return m_passes[handle.m_index];
     }
 
+    PassHandle Graph::PassAt(std::size_t index) const
+    {
+        detail::Check(index < m_passes.size(), "PassAt: index out of range");
+        return PassHandle(static_cast<std::uint32_t>(index));
+    }
+
     void Graph::AddImageUse(PassHandle pass, ImageHandle image, Usage usage)
     {
         detail::Check(image.m_index < m_images.size(), "UseImage: invalid image handle");

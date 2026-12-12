@@ -3,6 +3,7 @@
 #include <vrg/resource.h>
 #include <vrg/graph.h>
 #include <vrg/error.h>
+#include <vrg/compiler.h>
 #include "access_traits.h"
 
 // STD Includes
@@ -333,6 +334,143 @@ void UsageValidationTests() {
     SetErrorHandler(nullptr);
 }
 
+void CompilerFrameTests() {
+    Graph graph;
+    const ImageHandle a = graph.ImportImage(MakeImage("A", 1));
+
+    // Start with an image used by a compute shader previously
+    ImportedImage swapchainImport = MakeImage("Swapchain", 2);
+    swapchainImport.initialState.stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    const ImageHandle swapchain = graph.ImportImage(swapchainImport);
+
+    // Render into a, then post process into swapchain, then present
+    const PassHandle render = graph.AddPass("Render", PassType::Graphics)
+        .UseImage(a, Usage{Access::ColorAttachment})
+        .GetHandle();
+    const PassHandle post = graph.AddPass("Post", PassType::Compute)
+        .UseImage(a, Usage{Access::ShaderSampledRead, ShaderStage::Compute})
+        .UseImage(swapchain, Usage{Access::ShaderStorageWrite, ShaderStage::Compute})
+        .GetHandle();
+    const PassHandle present = graph.AddPass("Present", PassType::Graphics)
+        .UseImage(swapchain, Usage{Access::Present})
+        .GetHandle();
+
+    const Plan plan = Compile(graph);
+    assert(plan.imageBarriers.size() == 4);
+    assert(plan.bufferBarriers.empty());
+
+    const ImageBarrier& first = plan.imageBarriers[0];
+    assert(first.resource == a && first.dstPasses.front() == render);
+    assert(first.before.stages == VK_PIPELINE_STAGE_2_NONE);
+    assert(first.srcPasses.empty());
+
+    const ImageBarrier& renderToPost = plan.imageBarriers[1];
+    assert(renderToPost.resource == a);
+    assert(renderToPost.srcPasses == std::vector{render} && renderToPost.dstPasses == std::vector{post});
+    assert(renderToPost.before.stages == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
+    assert(renderToPost.before.access == VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    assert(renderToPost.before.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    assert(renderToPost.after.stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(renderToPost.after.access == VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    assert(renderToPost.after.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    const ImageBarrier& acquire = plan.imageBarriers[2];
+    assert(acquire.resource == swapchain && acquire.dstPasses.front() == post);
+    assert(acquire.before.stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(acquire.before.access == VK_ACCESS_2_NONE);
+
+    const ImageBarrier& toPresent = plan.imageBarriers[3];
+    assert(toPresent.dstPasses.front() == present);
+    assert(toPresent.before.access == VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    assert(toPresent.after.stages == VK_PIPELINE_STAGE_2_NONE);
+
+    assert(plan.finalImageStates[swapchain.Index()].layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+void CompilerMergeTests() {
+    Graph graph;
+    const ImageHandle x = graph.ImportImage(MakeImage("X", 1));
+
+    const PassHandle upload = graph.AddPass("Upload", PassType::Transfer)
+        .UseImage(x, Usage{Access::CopyDst}).GetHandle();
+    const PassHandle draw = graph.AddPass("Draw", PassType::Graphics)
+        .UseImage(x, Usage{Access::ShaderSampledRead, ShaderStage::Fragment}).GetHandle();
+    const PassHandle blur = graph.AddPass("Blur", PassType::Compute)
+        .UseImage(x, Usage{Access::ShaderSampledRead, ShaderStage::Compute}).GetHandle();
+    const PassHandle readback = graph.AddPass("Readback", PassType::Transfer)
+        .UseImage(x, Usage{Access::CopySrc}).GetHandle();
+    graph.AddPass("Write", PassType::Compute)
+        .UseImage(x, Usage{Access::ShaderStorageWrite, ShaderStage::Compute});
+
+    const Plan plan = Compile(graph);
+    assert(plan.imageBarriers.size() == 4);
+
+    constexpr VkPipelineStageFlags2 kBothReaders =
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+    // Two reading passes of the same resource should be merged
+    const ImageBarrier& toReaders = plan.imageBarriers[1];
+    assert(toReaders.srcPasses == std::vector{upload});
+    assert((toReaders.dstPasses == std::vector{draw, blur}));
+    assert(toReaders.after.stages == kBothReaders);
+
+    // Layout change should wait for both readers
+    const ImageBarrier& toReadback = plan.imageBarriers[2];
+    assert(toReadback.dstPasses.front() == readback);
+    assert((toReadback.srcPasses == std::vector{draw, blur}));
+    assert(toReadback.before.stages == kBothReaders);
+    assert(toReadback.before.access == VK_ACCESS_2_NONE);
+}
+
+void CompilerBufferTests() {
+    const Usage vertexRead{Access::UniformRead, ShaderStage::Vertex};
+    const Usage computeRead{Access::UniformRead, ShaderStage::Compute};
+    const Usage computeWrite{Access::ShaderStorageWrite, ShaderStage::Compute};
+
+    // Case: Nothing touched the buffer before. Reads need no barrier, but a later write waits for them.
+    {
+        Graph graph;
+        const BufferHandle buffer = graph.ImportBuffer(MakeBuffer("Buffer", 1));
+        graph.AddPass("ReadA", PassType::Graphics).UseBuffer(buffer, vertexRead);
+        graph.AddPass("ReadB", PassType::Compute).UseBuffer(buffer, computeRead);
+        assert(Compile(graph).bufferBarriers.empty());
+
+        graph.AddPass("Write", PassType::Compute).UseBuffer(buffer, computeWrite);
+        const Plan plan = Compile(graph);
+        assert(plan.bufferBarriers.size() == 1);
+        assert(plan.bufferBarriers[0].srcPasses.size() == 2);
+        assert(plan.bufferBarriers[0].before.access == VK_ACCESS_2_NONE);
+    }
+
+    // Case: Two writes in a row. Needs a barrier, even with the same access and stage.
+    {
+        Graph graph;
+        const BufferHandle buffer = graph.ImportBuffer(MakeBuffer("Buffer", 1));
+        graph.AddPass("WriteA", PassType::Compute).UseBuffer(buffer, computeWrite);
+        graph.AddPass("WriteB", PassType::Compute).UseBuffer(buffer, computeWrite);
+        assert(Compile(graph).bufferBarriers.size() == 1);
+    }
+
+    // Case: Last frame read it in the vertex shader. Reading there again is free, but compute is not.
+    {
+        ImportedBuffer import = MakeBuffer("Buffer", 1);
+        import.initialState = {
+            .stages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+            .access = VK_ACCESS_2_UNIFORM_READ_BIT,
+        };
+        Graph graph;
+        const BufferHandle buffer = graph.ImportBuffer(import);
+        graph.AddPass("ReadA", PassType::Graphics).UseBuffer(buffer, vertexRead);
+        assert(Compile(graph).bufferBarriers.empty());
+
+        graph.AddPass("ReadB", PassType::Compute).UseBuffer(buffer, computeRead);
+        const Plan plan = Compile(graph);
+        assert(plan.bufferBarriers.size() == 1);
+        assert(plan.finalBufferStates[buffer.Index()].stages ==
+            (VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT));
+    }
+}
+
 int main() {
     ShaderStageTests();
     UsageTests();
@@ -342,4 +480,7 @@ int main() {
     PassTests();
     AccessTraitsTests();
     UsageValidationTests();
+    CompilerFrameTests();
+    CompilerMergeTests();
+    CompilerBufferTests();
 }

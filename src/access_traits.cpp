@@ -54,6 +54,9 @@ namespace {
             VK_IMAGE_LAYOUT_UNDEFINED, false, false, false, true, kGraphicsOrCompute},
 
         // Transfer commands
+
+
+        
         {Access::CopySrc, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false, false, true, true, kAny},
         {Access::CopyDst, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,

@@ -25,6 +25,13 @@ namespace vrg::detail {
         std::uint8_t allowedPassTypes;
     };
 
+    constexpr VkAccessFlags2 WriteBits(VkAccessFlags2 access) noexcept {
+        return access & (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR |
+            VK_ACCESS_2_HOST_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+    }
+
     const AccessTraits& GetAccessTraits(Access access);
 
     VkPipelineStageFlags2 ToPipelineStages(ShaderStage stages);

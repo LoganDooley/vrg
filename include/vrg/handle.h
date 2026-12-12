@@ -17,6 +17,10 @@ namespace vrg {
 
         friend constexpr bool operator==(const Handle&, const Handle&) noexcept = default;
 
+        constexpr std::uint32_t Index() const noexcept { 
+            return m_index;
+        }
+
     private:
         friend class Graph;
 

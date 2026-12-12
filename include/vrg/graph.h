@@ -66,6 +66,16 @@ namespace vrg {
             return m_passes.size();
         }
 
+        const std::vector<ImportedImage>& Images() const noexcept { 
+            return m_images; 
+        }
+
+        const std::vector<ImportedBuffer>& Buffers() const noexcept { 
+            return m_buffers; 
+        }
+
+        PassHandle PassAt(std::size_t index) const;
+
     private:
         friend class PassBuilder;
 
