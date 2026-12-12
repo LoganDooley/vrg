@@ -7,5 +7,11 @@
 #include <vulkan/vulkan_core.h>
 
 namespace vrg {
-    void Execute(const Graph& graph, const Plan& plan, VkCommandBuffer cmd, PFN_vkCmdPipelineBarrier2 cmdPipelineBarrier2);
+    struct DeviceFunctions {
+        PFN_vkCmdPipelineBarrier2 cmdPipelineBarrier2 = nullptr;
+        PFN_vkCmdBeginDebugUtilsLabelEXT cmdBeginDebugUtilsLabel = nullptr;
+        PFN_vkCmdEndDebugUtilsLabelEXT cmdEndDebugUtilsLabel = nullptr;
+    };
+
+    void Execute(const Graph& graph, const Plan& plan, VkCommandBuffer cmd, const DeviceFunctions& functions);
 }

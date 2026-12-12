@@ -99,6 +99,14 @@ namespace {
         g_imageBarriers.insert(g_imageBarriers.end(), info->pImageMemoryBarriers, info->pImageMemoryBarriers + info->imageMemoryBarrierCount);
         g_bufferBarriers.insert(g_bufferBarriers.end(), info->pBufferMemoryBarriers, info->pBufferMemoryBarriers + info->bufferMemoryBarrierCount);
     }
+
+    VKAPI_ATTR void VKAPI_CALL FakeBeginLabel(VkCommandBuffer, const VkDebugUtilsLabelEXT* label) {
+        g_events.push_back(std::format("begin {}", label->pLabelName));
+    }
+
+    VKAPI_ATTR void VKAPI_CALL FakeEndLabel(VkCommandBuffer) {
+        g_events.push_back("end");
+    }
 }
 
 void ShaderStageTests() {
@@ -516,7 +524,7 @@ void ExecutorTests() {
     g_events.clear();
     g_imageBarriers.clear();
     g_bufferBarriers.clear();
-    Execute(graph, plan, cmd, FakePipelineBarrier2);
+    Execute(graph, plan, cmd, {.cmdPipelineBarrier2 = FakePipelineBarrier2});
 
     const std::vector<std::string> expected = {
         "barriers: 1 image, 0 buffer", "Write",
@@ -552,19 +560,55 @@ void ExecutorTests() {
 
     SetErrorHandler(Throw);
     assert(Fails([&] {
-        Execute(graph, plan, VK_NULL_HANDLE, FakePipelineBarrier2);
+        Execute(graph, plan, VK_NULL_HANDLE, {.cmdPipelineBarrier2 = FakePipelineBarrier2});
     }));
     assert(Fails([&] {
-        Execute(graph, plan, cmd, nullptr);
+        Execute(graph, plan, cmd, {});
     }));
     assert(Fails([&] {
         graph.AddPass("Empty", PassType::Compute).Record({});
     }));
     assert(Fails([&] {
-        Execute(graph, plan, cmd, FakePipelineBarrier2);
+        Execute(graph, plan, cmd, {.cmdPipelineBarrier2 = FakePipelineBarrier2});
     }));
     assert(Fails([&] {
         graph.AddPass("Dupe", PassType::Compute).Record([](VkCommandBuffer){}).Record([](VkCommandBuffer){});
+    }));
+    SetErrorHandler(nullptr);
+}
+
+void ExecutorLabelTests() {
+    const VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(std::uintptr_t{1});
+
+    Graph graph;
+    const ImageHandle image = graph.ImportImage(MakeImage("Image", 1));
+    graph.AddPass("Write", PassType::Compute)
+        .UseImage(image, Usage{Access::ShaderStorageWrite, ShaderStage::Compute})
+        .Record([](VkCommandBuffer) { g_events.push_back("Write"); });
+    graph.AddPass("Present", PassType::Graphics)
+        .UseImage(image, Usage{Access::Present});
+    const Plan plan = Compile(graph);
+
+    g_events.clear();
+    Execute(graph, plan, cmd, {
+        .cmdPipelineBarrier2 = FakePipelineBarrier2,
+        .cmdBeginDebugUtilsLabel = FakeBeginLabel,
+        .cmdEndDebugUtilsLabel = FakeEndLabel,
+    });
+
+    const std::vector<std::string> expected = {
+        "begin Write", "barriers: 1 image, 0 buffer", "Write", "end",
+        "begin Present", "barriers: 1 image, 0 buffer", "end",
+    };
+    assert(g_events == expected);
+
+    // Must have both begin and end label fn pointers
+    SetErrorHandler(Throw);
+    assert(Fails([&] {
+        Execute(graph, plan, cmd, {
+            .cmdPipelineBarrier2 = FakePipelineBarrier2,
+            .cmdBeginDebugUtilsLabel = FakeBeginLabel,
+        });
     }));
     SetErrorHandler(nullptr);
 }
@@ -582,4 +626,5 @@ int main() {
     CompilerMergeTests();
     CompilerBufferTests();
     ExecutorTests();
+    ExecutorLabelTests();
 }

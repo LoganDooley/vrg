@@ -57,11 +57,14 @@ namespace {
 }
 
 namespace vrg {
-    void Execute(const Graph &graph, const Plan &plan, VkCommandBuffer cmd, PFN_vkCmdPipelineBarrier2 cmdPipelineBarrier2)
+    void Execute(const Graph &graph, const Plan &plan, VkCommandBuffer cmd, const DeviceFunctions& functions)
     {
         detail::Check(cmd != VK_NULL_HANDLE, "Execute: VkCommandBuffer is null");
-        detail::Check(cmdPipelineBarrier2 != nullptr, "Execute: cmdPipelineBarrier2 is null");
+        detail::Check(functions.cmdPipelineBarrier2 != nullptr, "Execute: cmdPipelineBarrier2 is null");
+        detail::Check((functions.cmdBeginDebugUtilsLabel != nullptr) == (functions.cmdEndDebugUtilsLabel != nullptr), "Execute: set both debug label functions, or neither");
         detail::Check(plan.passCount == graph.PassCount(), "Execute: passes were added after the plan was compiled");
+
+        const bool useLabels = functions.cmdBeginDebugUtilsLabel != nullptr;
 
         std::vector<VkImageMemoryBarrier2> imageBarriers;
         std::vector<VkBufferMemoryBarrier2> bufferBarriers;
@@ -70,6 +73,17 @@ namespace vrg {
 
         for (std::size_t i = 0; i < graph.PassCount(); i++) {
             const PassHandle handle = graph.PassAt(i);
+            const Pass& pass = graph.GetPass(handle);
+
+            if (useLabels) {
+                const VkDebugUtilsLabelEXT label {
+                    .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+                    .pNext = nullptr,
+                    .pLabelName = pass.name.c_str(),
+                    .color = {},
+                };
+                functions.cmdBeginDebugUtilsLabel(cmd, &label);
+            }
 
             // Get barriers for this pass
             TakeBarriers(graph, plan.imageBarriers, handle, nextImage, imageBarriers);
@@ -88,13 +102,16 @@ namespace vrg {
                     .imageMemoryBarrierCount = static_cast<std::uint32_t>(imageBarriers.size()),
                     .pImageMemoryBarriers = imageBarriers.data(),
                 };
-                cmdPipelineBarrier2(cmd, &dependency);
+                functions.cmdPipelineBarrier2(cmd, &dependency);
             }
 
-            const Pass& pass = graph.GetPass(handle);
             if (pass.record) {
                 // Record this pass if a record function is set
                 pass.record(cmd);
+            }
+
+            if (useLabels) {
+                functions.cmdEndDebugUtilsLabel(cmd);
             }
         }
     }
