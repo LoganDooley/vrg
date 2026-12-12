@@ -6,7 +6,8 @@ find_package(Vulkan REQUIRED)
 add_library(vrg STATIC 
     src/usage.cpp
     src/error.cpp
-    src/graph.cpp)
+    src/graph.cpp
+    src/access_traits.cpp)
 
 add_library(vrg::vrg ALIAS vrg)
 

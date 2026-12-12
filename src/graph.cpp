@@ -1,10 +1,62 @@
 #include <vrg/graph.h>
 #include "check.h"
+#include "access_traits.h"
 
 // STD Includes
 #include <cstdint>
 #include <algorithm>
 #include <utility>
+#include <string>
+#include <string_view>
+#include <format>
+
+namespace {
+    enum class ResourceKind { 
+        Image, Buffer
+    };
+
+    constexpr vrg::ShaderStage StagesInPass(vrg::PassType type) {
+        using vrg::PassType;
+        using vrg::ShaderStage;
+
+        switch (type) {
+        case PassType::Graphics:
+            return ShaderStage::Vertex | ShaderStage::Fragment | ShaderStage::Task | ShaderStage::Mesh;
+        case PassType::Compute:
+            return ShaderStage::Compute;
+        case PassType::Raytracing:
+            return ShaderStage::RayTracing;
+        case PassType::Transfer:
+        case PassType::Count:
+            break;
+        }
+        return ShaderStage::None;
+    }
+
+    void ValidateUsage(const vrg::Pass& pass, std::string_view resourceName, const vrg::Usage& usage, ResourceKind kind) {
+        const vrg::detail::AccessTraits& traits = vrg::detail::GetAccessTraits(usage.access);
+
+        const auto require = [&](bool condition, std::string_view problem) {
+            if (condition) {
+                return;
+            }
+            const std::string message = std::format("pass '{}', resource '{}', access {}: {}",
+                pass.name, resourceName, vrg::ToString(usage.access), problem);
+            vrg::detail::ReportError(message.c_str());
+        };
+
+        require(kind == ResourceKind::Image ? traits.appliesToImage : traits.appliesToBuffer, kind == ResourceKind::Image ? "cannot be used on an image" : "cannot be used on a buffer");
+
+        require((traits.allowedPassTypes & vrg::detail::PassTypeBit(pass.type)) != 0, "is not allowed in this type of pass");
+
+        if (traits.isShaderAccess) {
+            require(vrg::HasAny(usage.stages), "is a shader access, so it must name a shader stage");
+            require(!vrg::HasAny(usage.stages & ~StagesInPass(pass.type)), "names a shader stage that does not exist in this type of pass");
+        } else {
+            require(!vrg::HasAny(usage.stages), "is not a shader access, so it must not name a shader stage");
+        }
+    }
+}
 
 namespace vrg {
     PassBuilder &PassBuilder::UseImage(ImageHandle image, Usage usage)
@@ -20,7 +72,7 @@ namespace vrg {
     }
 
     ImageHandle Graph::ImportImage(ImportedImage image) {
-         detail::Check(image.image != VK_NULL_HANDLE, "ImportImage: VkImage is null");
+        detail::Check(image.image != VK_NULL_HANDLE, "ImportImage: VkImage is null");
 
         detail::Check(image.range.aspectMask != 0, "ImportImage: aspectMask is 0");
 
@@ -105,6 +157,8 @@ namespace vrg {
         });
         detail::Check(!alreadyUsed, "UseImage: image is already used by this pass");
 
+        ValidateUsage(m_passes[pass.m_index], m_images[image.m_index].name, usage, ResourceKind::Image);
+
         uses.push_back(ImageUse {
             .image = image,
             .usage = usage,
@@ -120,6 +174,8 @@ namespace vrg {
             return existing.buffer == buffer;
         });
         detail::Check(!alreadyUsed, "UseBuffer: buffer is already used by this pass");
+
+        ValidateUsage(m_passes[pass.m_index], m_buffers[buffer.m_index].name, usage, ResourceKind::Buffer);
 
         uses.push_back(BufferUse {
             .buffer = buffer,

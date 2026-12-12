@@ -3,6 +3,7 @@
 #include <vrg/resource.h>
 #include <vrg/graph.h>
 #include <vrg/error.h>
+#include "access_traits.h"
 
 // STD Includes
 #include <cassert>
@@ -44,6 +45,16 @@ namespace {
             return true;
         }
         return false;
+    }
+
+    template <typename F>
+    std::string ErrorFrom(F&& f) {
+        try {
+            f();
+        } catch (const std::runtime_error& error) {
+            return error.what();
+        }
+        return "";
     }
 
     VkImage FakeImage(std::uintptr_t value) {
@@ -221,10 +232,114 @@ void PassTests() {
     SetErrorHandler(nullptr);
 }
 
+void AccessTraitsTests() {
+    using namespace vrg::detail;
+
+    for (std::size_t i = 0; i < static_cast<std::size_t>(Access::Count); i++) {
+        const auto access = static_cast<Access>(i);
+        const AccessTraits& traits = GetAccessTraits(access);
+
+        assert(traits.access == access);
+        assert(traits.appliesToImage || traits.appliesToBuffer);
+        assert(traits.allowedPassTypes != 0);
+
+        if (traits.isShaderAccess) {
+            assert(traits.fixedStages == VK_PIPELINE_STAGE_2_NONE);
+        } else if (access != Access::Present) {
+            assert(traits.fixedStages != VK_PIPELINE_STAGE_2_NONE);
+        }
+
+        if (!traits.appliesToImage) {
+            assert(traits.layout == VK_IMAGE_LAYOUT_UNDEFINED);
+        }
+
+        constexpr VkAccessFlags2 kWriteBits =
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
+            VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_HOST_WRITE_BIT;
+        assert(traits.isWrite == ((traits.accessMask & kWriteBits) != 0));
+    }
+
+    assert(ToPipelineStages(ShaderStage::None) == VK_PIPELINE_STAGE_2_NONE);
+    assert(ToPipelineStages(ShaderStage::Compute) == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(ToPipelineStages(ShaderStage::Vertex | ShaderStage::Fragment) == (VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+
+    const ResourceState render = Resolve(Usage{Access::ColorAttachment});
+    assert(render.stages == VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
+    assert(render.access == (VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT));
+    assert(render.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+    const ResourceState post = Resolve(Usage{Access::ShaderSampledRead, ShaderStage::Compute});
+    assert(post.stages == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    assert(post.access == VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    assert(post.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    const ResourceState fragment = Resolve(Usage{Access::ShaderSampledRead, ShaderStage::Fragment});
+    assert(fragment.stages == VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+    assert(fragment.access == post.access && fragment.layout == post.layout);
+
+    const ResourceState present = Resolve(Usage{Access::Present});
+    assert(present.stages == VK_PIPELINE_STAGE_2_NONE);
+    assert(present.access == VK_ACCESS_2_NONE);
+    assert(present.layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+void UsageValidationTests() {
+    SetErrorHandler(Throw);
+
+    Graph graph;
+    const ImageHandle image = graph.ImportImage(MakeImage("Image", 1));
+    const BufferHandle buffer = graph.ImportBuffer(MakeBuffer("Buffer", 2));
+
+    int passCount = 0;
+    const auto tryImage = [&](PassType type, Usage usage) {
+        return ErrorFrom([&] {
+            graph.AddPass("Pass" + std::to_string(passCount++), type).UseImage(image, usage);
+        });
+    };
+
+    const auto tryBuffer = [&](PassType type, Usage usage) {
+        return ErrorFrom([&] {
+            graph.AddPass("Pass" + std::to_string(passCount++), type).UseBuffer(buffer, usage);
+        });
+    };
+
+    const auto contains = [](const std::string& text, const char* substring) {
+        return text.find(substring) != std::string::npos;
+    };
+
+    assert(tryImage(PassType::Graphics, Usage{Access::ColorAttachment}).empty());
+    assert(tryImage(PassType::Compute, Usage{Access::ShaderStorageWrite, ShaderStage::Compute}).empty());
+    assert(tryImage(PassType::Transfer, Usage{Access::CopyDst}).empty());
+    assert(tryBuffer(PassType::Graphics, Usage{Access::UniformRead, ShaderStage::Vertex | ShaderStage::Fragment}).empty());
+    assert(tryBuffer(PassType::Raytracing, Usage{Access::AccelStructRead, ShaderStage::RayTracing}).empty());
+
+    assert(contains(tryBuffer(PassType::Graphics, Usage{Access::ColorAttachment}), "on a buffer"));
+    assert(contains(tryImage(PassType::Graphics, Usage{Access::VertexBuffer}), "on an image"));
+
+    assert(contains(tryImage(PassType::Compute, Usage{Access::ColorAttachment}), "type of pass"));
+
+    assert(contains(tryImage(PassType::Compute, Usage{Access::ShaderSampledRead}), "must name"));
+    assert(contains(tryImage(PassType::Transfer, Usage{Access::CopySrc, ShaderStage::Compute}), "must not name"));
+
+    assert(contains(tryImage(PassType::Compute, Usage{Access::ShaderSampledRead, ShaderStage::Fragment}), "does not exist"));
+    assert(contains(tryImage(PassType::Graphics, Usage{Access::ShaderSampledRead, ShaderStage::Fragment | ShaderStage::Compute}), "does not exist"));
+
+    const std::string message = ErrorFrom([&] {
+        graph.AddPass("Blur", PassType::Compute).UseImage(image, Usage{Access::ColorAttachment});
+    });
+    assert(contains(message, "'Blur'") && contains(message, "'Image'") && contains(message, "ColorAttachment"));
+
+    SetErrorHandler(nullptr);
+}
+
 int main() {
     ShaderStageTests();
     UsageTests();
     ToStringTests();
     HandleTests();
     GraphTests();
+    PassTests();
+    AccessTraitsTests();
+    UsageValidationTests();
 }
