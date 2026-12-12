@@ -98,6 +98,7 @@ namespace vrg {
         }
 
         Plan plan;
+        plan.passCount = graph.PassCount();
         for (std::size_t i = 0; i < graph.PassCount(); i++) {
             const PassHandle handle = graph.PassAt(i);
             const Pass& pass = graph.GetPass(handle);

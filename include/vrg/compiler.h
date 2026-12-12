@@ -6,6 +6,7 @@
 
 // STD Includes
 #include <vector>
+#include <cstddef>
 
 namespace vrg {
     template <typename HandleType>
@@ -21,6 +22,8 @@ namespace vrg {
     using BufferBarrier = Barrier<BufferHandle>;
 
     struct Plan {
+        std::size_t passCount = 0;
+        
         std::vector<ImageBarrier> imageBarriers;
         std::vector<BufferBarrier> bufferBarriers;
 

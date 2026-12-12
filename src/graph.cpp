@@ -71,6 +71,12 @@ namespace vrg {
         return *this;
     }
 
+    PassBuilder &PassBuilder::Record(RecordFunction record)
+    {
+        m_graph->SetRecord(m_pass, std::move(record));
+        return *this;
+    }
+
     ImageHandle Graph::ImportImage(ImportedImage image) {
         detail::Check(image.image != VK_NULL_HANDLE, "ImportImage: VkImage is null");
 
@@ -137,6 +143,7 @@ namespace vrg {
             .type = type,
             .images = {},
             .buffers = {},
+            .record = {},
         });
         return PassBuilder(*this, PassHandle(index));
     }
@@ -187,5 +194,14 @@ namespace vrg {
             .buffer = buffer,
             .usage = usage,
         });
+    }
+
+    void Graph::SetRecord(PassHandle pass, RecordFunction record)
+    {
+        detail::Check(static_cast<bool>(record), "Record: function is empty");
+
+        RecordFunction& current = m_passes[pass.m_index].record;
+        detail::Check(!current, "Record: pass already has a record function");
+        current = std::move(record);
     }
 }

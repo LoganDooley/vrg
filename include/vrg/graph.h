@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+#include <functional>
 
 namespace vrg {
     struct PassTag;
@@ -23,11 +24,15 @@ namespace vrg {
         Usage usage;
     };
 
+    // Function for recording a pass's commands
+    using RecordFunction = std::function<void(VkCommandBuffer)>;
+
     struct Pass {
         std::string name;
         PassType type;
         std::vector<ImageUse> images;
         std::vector<BufferUse> buffers;
+        RecordFunction record;
     };
 
     class Graph;
@@ -41,6 +46,8 @@ namespace vrg {
         PassHandle GetHandle() const noexcept {
             return m_pass;
         }
+
+        PassBuilder& Record(RecordFunction record);
 
     private:
         friend class Graph;
@@ -81,6 +88,8 @@ namespace vrg {
 
         void AddImageUse(PassHandle pass, ImageHandle image, Usage usage);
         void AddBufferUse(PassHandle pass, BufferHandle buffer, Usage usage);
+
+        void SetRecord(PassHandle pass, RecordFunction record);
 
         std::vector<Pass> m_passes;
         std::vector<ImportedImage> m_images;
